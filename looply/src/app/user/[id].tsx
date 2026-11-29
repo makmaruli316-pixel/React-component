@@ -15,7 +15,12 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../../lib/supabase';
 
-type UserVideo = { id: string; description: string; likes: number };
+type UserVideo = {
+  id: string;
+  description: string;
+  likes: number;
+  thumbnail: string | null;
+};
 
 export default function UserProfile() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -42,7 +47,7 @@ export default function UserProfile() {
       supabase.from('profiles').select('username').eq('id', id).maybeSingle(),
       supabase
         .from('videos')
-        .select('id, description, likes(count)')
+        .select('id, description, thumbnail_uri, likes(count)')
         .eq('user_id', id)
         .order('created_at', { ascending: false }),
       supabase.from('follows').select('*', { count: 'exact', head: true }).eq('following_id', id),
@@ -69,6 +74,7 @@ export default function UserProfile() {
         id: v.id,
         description: v.description ?? '',
         likes: v.likes?.[0]?.count ?? 0,
+        thumbnail: v.thumbnail_uri ?? null,
       }))
     );
     setFollowers(fersRes.count ?? 0);

@@ -18,7 +18,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../lib/supabase';
 
-type MyVideo = { id: string; uri: string; description: string; likes: number };
+type MyVideo = {
+  id: string;
+  uri: string;
+  description: string;
+  likes: number;
+  thumbnail: string | null;
+};
 
 export default function Profile() {
   const [followers, setFollowers] = useState(0);
@@ -47,7 +53,7 @@ export default function Profile() {
       supabase.from('profiles').select('username').eq('id', user.id).single(),
       supabase
         .from('videos')
-        .select('id, uri, description, likes(count)')
+        .select('id, uri, description, thumbnail_uri, likes(count)')
         .eq('user_id', user.id)
         .order('created_at', { ascending: false }),
     ]);
@@ -60,9 +66,10 @@ export default function Profile() {
       id: v.id,
       uri: v.uri,
       description: v.description ?? '',
+      thumbnail: v.thumbnail_uri ?? null,
       likes: v.likes?.[0]?.count ?? 0,
-    }))
-  );
+     }))
+    );
     setLoading(false);
     const [fers, fing] = await Promise.all([
       supabase.from('follows').select('*', { count: 'exact', head: true }).eq('following_id', user.id),
@@ -162,8 +169,15 @@ const deleteVideo = (video: MyVideo) => {
           if (storageError) console.warn('storage delete error:', storageError.message);
         }
 
+        const thumbPath = video.thumbnail ? storagePathFromUri(video.thumbnail) : null;
+        if (thumbPath) {
+          const { error: thumbErr } = await supabase.storage.from('videos').remove([thumbPath]);
+          if (thumbErr) console.warn('thumb delete error:', thumbErr.message);
+        }
+
         setVideos((prev) => prev.filter((v) => v.id !== video.id));
         setDeletingId(null);
+
       },
     },
   ]);

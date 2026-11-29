@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import * as VideoThumbnails from 'expo-video-thumbnails';
 import { colors } from '../theme';
 import {
   View,
@@ -73,12 +74,39 @@ export default function Upload() {
         .upload(path, formData, { contentType });
         if (uploadError) throw uploadError;
 
+        let thumbnailUrl: string | null = null;
+        try {
+          const thumb = await VideoThumbnails.getThumbnailAsync(asset.uri, {
+            time: 500,
+            quality: 0.7,
+        });
+
+        const thumbForm = new FormData();
+        thumbForm.append('file', {
+          uri: thumb.uri,
+          name: 'thumb.jpg',
+          type: 'image/jpeg',
+        } as any);
+
+        const thumbPath = `${userId}/${Date.now()}_thumb.jpg`;
+        const { error: thumbError } = await supabase.storage
+          .from('videos')
+          .upload(thumbPath, thumbForm, { contentType: 'image/jpeg' });
+
+        if (thumbError) console.warn('thumbnail upload error:', thumbError.message);
+        else thumbnailUrl = supabase.storage.from('videos').getPublicUrl(thumbPath).data.publicUrl;
+        } catch (e: any) {
+          console.warn('thumbnail error:', e?.message);
+        }
+
       const { data: urlData } = supabase.storage.from('videos').getPublicUrl(path);
 
       const { error: insertError } = await supabase.from('videos').insert({
         uri: urlData.publicUrl,
         description: description.trim(),
+        thumbnail_uri: thumbnailUrl,
       });
+      
       if (insertError) throw insertError;
 
       router.back();
