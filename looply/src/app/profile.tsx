@@ -1,5 +1,9 @@
 import { useCallback, useState } from 'react';
 import { colors } from '../theme';
+import * as ImagePicker from 'expo-image-picker';
+import * as FileSystem from 'expo-file-system/legacy';
+import { decode } from 'base64-arraybuffer';
+import ProfileHero from '../components/ProfileHero';
 import VideoTile from '../components/VideoTile';
 import {
   View,
@@ -32,7 +36,6 @@ export default function Profile() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-
   const [userId, setUserId] = useState<string | null>(null);
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
@@ -41,6 +44,13 @@ export default function Profile() {
   const [saving, setSaving] = useState(false);
   const [videos, setVideos] = useState<MyVideo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [avatarUri, setAvatarUri] = useState<string | null>(null);
+  const [bannerUri, setBannerUri] = useState<string | null>(null);
+  const [busy, setBusy] = useState<'avatar' | 'banner' | null>(null);
+  const [bio, setBio] = useState('');
+  const [bioDraft, setBioDraft] = useState('');
+  const [editingBio, setEditingBio] = useState(false);
+  const [savingBio, setSavingBio] = useState(false);
 
   const load = useCallback(async () => {
     const { data: auth } = await supabase.auth.getUser();
@@ -50,7 +60,7 @@ export default function Profile() {
     setEmail(user.email ?? '');
 
     const [profileRes, videosRes] = await Promise.all([
-      supabase.from('profiles').select('username').eq('id', user.id).single(),
+      supabase.from('profiles').select('username, avatar_uri, banner_uri, bio').eq('id', user.id).single(),
       supabase
         .from('videos')
         .select('id, uri, description, thumbnail_uri, likes(count)')
@@ -58,8 +68,20 @@ export default function Profile() {
         .order('created_at', { ascending: false }),
     ]);
 
+    if (profileRes.data) {
+        setUsername(profileRes.data.username);
+        setAvatarUri(profileRes.data.avatar_uri ?? null);
+        setBannerUri(profileRes.data.banner_uri ?? null);
+        setBio(profileRes.data.bio ?? '');
+    }
+
     if (profileRes.data) setUsername(profileRes.data.username);
     if (videosRes.error) console.warn('my videos error:', videosRes.error.message);
+    if (profileRes.data) {
+      setUsername(profileRes.data.username);
+      setAvatarUri(profileRes.data.avatar_uri ?? null);
+      setBannerUri(profileRes.data.banner_uri ?? null);
+    }
 
     setVideos(
     (videosRes.data ?? []).map((v: any) => ({
@@ -126,12 +148,97 @@ export default function Profile() {
     setEditing(false);
   };
 
+  const saveBio = async () => {
+  if (!userId) return;
+  const text = bioDraft.trim();
+
+  if (text === bio) {
+    setEditingBio(false);
+    return;
+  }
+
+  setSavingBio(true);
+  const { data, error } = await supabase
+    .from('profiles')
+    .update({ bio: text })
+    .eq('id', userId)
+    .select('bio')
+    .single();
+  setSavingBio(false);
+
+  if (error) {
+    Alert.alert('Не вдалося зберегти', error.message);
+    return;
+  }
+
+  Keyboard.dismiss();
+    setBio(data.bio);
+    setEditingBio(false);
+  };
+
   const confirmSignOut = () => {
     Alert.alert('Вийти з акаунта?', undefined, [
       { text: 'Скасувати', style: 'cancel' },
       { text: 'Вийти', style: 'destructive', onPress: () => supabase.auth.signOut() },
     ]);
   };
+
+  const profilePathFromUri = (uri: string) => {
+  const marker = '/object/public/profile-media/';
+  const i = uri.indexOf(marker);
+  return i === -1 ? null : decodeURIComponent(uri.slice(i + marker.length));
+};
+
+const pickImage = async (kind: 'avatar' | 'banner') => {
+  if (!userId || busy) return;
+
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ['images'],
+    allowsEditing: true,
+    aspect: kind === 'avatar' ? [1, 1] : [16, 9],
+    quality: 0.8,
+  });
+  if (result.canceled) return;
+
+  const asset = result.assets[0];
+  const isPng = asset.mimeType === 'image/png';
+  const mime = isPng ? 'image/png' : 'image/jpeg';
+  const ext = isPng ? 'png' : 'jpg';
+
+  setBusy(kind);
+  try {
+    const path = `${userId}/${kind}_${Date.now()}.${ext}`;
+
+    const base64 = await FileSystem.readAsStringAsync(asset.uri, {
+      encoding: 'base64',
+    });
+
+    const { error: uploadError } = await supabase.storage
+      .from('profile-media')
+      .upload(path, decode(base64), { contentType: mime });
+    if (uploadError) throw uploadError;
+
+    const url = supabase.storage.from('profile-media').getPublicUrl(path).data.publicUrl;
+
+    const column = kind === 'avatar' ? 'avatar_uri' : 'banner_uri';
+    const { error: updateError } = await supabase
+      .from('profiles')
+      .update({ [column]: url })
+      .eq('id', userId);
+    if (updateError) throw updateError;
+
+    const old = kind === 'avatar' ? avatarUri : bannerUri;
+    const oldPath = old ? profilePathFromUri(old) : null;
+    if (oldPath) await supabase.storage.from('profile-media').remove([oldPath]);
+
+    if (kind === 'avatar') setAvatarUri(url);
+    else setBannerUri(url);
+  } catch (e: any) {
+    Alert.alert('Не вдалося завантажити', e?.message ?? 'Невідома помилка');
+  } finally {
+    setBusy(null);
+  }
+};
 
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -189,10 +296,15 @@ const deleteVideo = (video: MyVideo) => {
 
   const header = (
     <View style={styles.headerBox}>
-      <View style={styles.avatar}>
-        <Text style={styles.avatarText}>{(username[0] ?? '?').toUpperCase()}</Text>
-          </View>
-
+      <ProfileHero
+          bannerUri={bannerUri}
+          avatarUri={avatarUri}
+          name={username}
+          editable
+          busy={busy}
+          onEditBanner={() => pickImage('banner')}
+          onEditAvatar={() => pickImage('avatar')}
+        />
       {editing ? (
         <View style={styles.editRow}>
           <TextInput
@@ -225,9 +337,50 @@ const deleteVideo = (video: MyVideo) => {
         </Pressable>
       )}
 
-      <Text style={styles.email}>{email}</Text>
+      {editingBio ? (
+  <View style={styles.bioEdit}>
+    <TextInput
+      style={styles.bioInput}
+      value={bioDraft}
+      onChangeText={setBioDraft}
+      placeholder="Розкажіть про себе..."
+      placeholderTextColor={colors.placeholder}
+      maxLength={150}
+      multiline
+      autoFocus
+      blurOnSubmit
+      returnKeyType="done"
+      editable={!savingBio}
+    />
+    <View style={styles.bioActions}>
+      <Text style={styles.bioCounter}>{bioDraft.length}/150</Text>
+      <Pressable onPress={() => setEditingBio(false)} disabled={savingBio} hitSlop={10}>
+        <Ionicons name="close-circle-outline" size={30} color={colors.textMuted} />
+      </Pressable>
+      <Pressable onPress={saveBio} disabled={savingBio} hitSlop={10}>
+        {savingBio ? (
+          <ActivityIndicator color={colors.textMuted} />
+        ) : (
+          <Ionicons name="checkmark-circle" size={30} color={colors.accent} />
+        )}
+      </Pressable>
+    </View>
+  </View>
+) : (
+  <Pressable
+    onPress={() => {
+      setBioDraft(bio);
+      setEditingBio(true);
+    }}
+    style={styles.bioWrap}
+  >
+    <Text style={bio ? styles.bio : styles.bioPlaceholder}>
+      {bio || 'Додати опис профілю'}
+    </Text>
+  </Pressable>
+)}
 
-      <View style={styles.statsRow}>
+  <View style={styles.statsRow}>
 
   <View style={styles.stats}>
     <Text style={styles.statNumber}>{following}</Text>
@@ -248,6 +401,9 @@ const deleteVideo = (video: MyVideo) => {
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
       <View style={styles.topBar}>
+        <Pressable onPress={() => router.push('/blocked')} hitSlop={8}>
+          <Text style={styles.link}>Заблоковані користувачі</Text>
+        </Pressable>
         <Pressable onPress={() => router.back()} hitSlop={12}>
           <Ionicons name="chevron-back" size={28} color={colors.text} />
         </Pressable>
@@ -301,15 +457,6 @@ const styles = StyleSheet.create({
   },
   topTitle: { color: colors.text, fontSize: 17, fontWeight: '700' },
   headerBox: { alignItems: 'center', paddingVertical: 20, gap: 8 },
-  avatar: {
-    width: 90,
-    height: 90,
-    borderRadius: 45,
-    backgroundColor: colors.avatar,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarText: { color: colors.text, fontSize: 38, fontWeight: '700' },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 },
   username: { color: colors.text, fontSize: 20, fontWeight: '700' },
   editRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 6 },
@@ -329,4 +476,23 @@ const styles = StyleSheet.create({
   empty: { color: colors.textMuted, textAlign: 'center', marginTop: 30, paddingHorizontal: 30 },
 
   statsRow: { flexDirection: 'row', gap: 32, marginTop: 12 },
+
+  bioWrap: { paddingHorizontal: 24, marginTop: 2 },
+bio: { color: colors.textSoft, fontSize: 14, textAlign: 'center', lineHeight: 20 },
+bioPlaceholder: { color: colors.textMuted, fontSize: 14, textAlign: 'center' },
+bioEdit: { alignSelf: 'stretch', paddingHorizontal: 8, gap: 6 },
+bioInput: {
+  backgroundColor: colors.surface,
+  color: colors.text,
+  borderRadius: 12,
+  borderWidth: 1,
+  borderColor: colors.border,
+  padding: 12,
+  fontSize: 14,
+  minHeight: 70,
+  textAlignVertical: 'top',
+},
+bioActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 12 },
+bioCounter: { color: colors.textMuted, fontSize: 12, marginRight: 'auto' },
+link: { color: colors.textMuted, fontSize: 13, marginTop: 8 },
 });

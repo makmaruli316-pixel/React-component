@@ -30,11 +30,14 @@ export default function RootLayout() {
         }}
       >
         <Stack.Protected guard={!!session}>
-          <Stack.Screen name="index" />
-          <Stack.Screen name="upload" options={{ presentation: 'modal' }} />
-          <Stack.Screen name="profile" />
-          <Stack.Screen name="user/[id]" />
-          <Stack.Screen name="video/[id]" options={{ presentation: 'fullScreenModal' }} />
+          <Stack.Screen name="reels" />
+          <Stack.Screen name="story/[userId]" options={{ presentation: 'fullScreenModal' }} />
+          <Stack.Screen name="blocked"/>
+          <Stack.Screen name="index"/>
+          <Stack.Screen name="upload" options={{ presentation: 'modal' }}/>
+          <Stack.Screen name="profile"/>
+          <Stack.Screen name="user/[id]"/>
+          <Stack.Screen name="video/[id]" options={{ presentation: 'fullScreenModal' }}/>
         </Stack.Protected>
 
         <Stack.Protected guard={!session}>

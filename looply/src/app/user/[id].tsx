@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import VideoTile from '../../components/VideoTile';
+import ProfileHero from '../../components/ProfileHero';
 import { colors } from '../../theme';
 import {
   View,
@@ -9,11 +10,13 @@ import {
   ActivityIndicator,
   StyleSheet,
   useWindowDimensions,
+  Alert,
 } from 'react-native';
 import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../../lib/supabase';
+import { blockUser, unblockUser } from '../../lib/blocks';
 
 type UserVideo = {
   id: string;
@@ -37,19 +40,28 @@ export default function UserProfile() {
   const [notFound, setNotFound] = useState(false);
   const [loading, setLoading] = useState(true);
 
+  const [avatarUri, setAvatarUri] = useState<string | null>(null);
+  const [bannerUri, setBannerUri] = useState<string | null>(null);
+  const [bio, setBio] = useState('');
+  const [isBlocked, setIsBlocked] = useState(false);
+
   const load = useCallback(async () => {
     if (!id) return;
     const { data: auth } = await supabase.auth.getUser();
     const me = auth.user?.id ?? null;
     setMyId(me);
 
-    const [profileRes, videosRes, fersRes, fingRes, myFollowRes] = await Promise.all([
-      supabase.from('profiles').select('username').eq('id', id).maybeSingle(),
+    // 1. Додано blockRes на 3-ю позицію відповідно до порядку запитів
+    const [profileRes, videosRes, blockRes, fersRes, fingRes, myFollowRes] = await Promise.all([
+      supabase.from('profiles').select('username, avatar_uri, banner_uri, bio').eq('id', id).maybeSingle(),
       supabase
         .from('videos')
         .select('id, description, thumbnail_uri, likes(count)')
         .eq('user_id', id)
         .order('created_at', { ascending: false }),
+      me
+        ? supabase.from('blocks').select('blocked_id').eq('blocker_id', me).eq('blocked_id', id).maybeSingle()
+        : Promise.resolve({ data: null }),
       supabase.from('follows').select('*', { count: 'exact', head: true }).eq('following_id', id),
       supabase.from('follows').select('*', { count: 'exact', head: true }).eq('follower_id', id),
       me
@@ -69,6 +81,9 @@ export default function UserProfile() {
     }
 
     setUsername(profileRes.data.username);
+    setAvatarUri(profileRes.data.avatar_uri ?? null);
+    setBannerUri(profileRes.data.banner_uri ?? null);
+    setBio(profileRes.data.bio ?? '');
     setVideos(
       (videosRes.data ?? []).map((v: any) => ({
         id: v.id,
@@ -80,6 +95,7 @@ export default function UserProfile() {
     setFollowers(fersRes.count ?? 0);
     setFollowing(fingRes.count ?? 0);
     setIsFollowing(!!myFollowRes.data);
+    setIsBlocked(!!blockRes.data);
     setLoading(false);
   }, [id]);
 
@@ -88,6 +104,33 @@ export default function UserProfile() {
       load();
     }, [load])
   );
+
+  // 2. Винесено toggleBlock з load
+  const toggleBlock = () => {
+    if (!id) return;
+    if (isBlocked) {
+      unblockUser(id).then((err) => {
+        if (err) Alert.alert('Не вдалося розблокувати', err);
+        else setIsBlocked(false);
+      });
+      return;
+    }
+    Alert.alert(`Заблокувати @${username}?`, 'Ви більше не бачитимете його відео та коментарі.', [
+      { text: 'Скасувати', style: 'cancel' },
+      {
+        text: 'Заблокувати',
+        style: 'destructive',
+        onPress: async () => {
+          const err = await blockUser(id);
+          if (err) Alert.alert('Не вдалося заблокувати', err);
+          else {
+            setIsBlocked(true);
+            setIsFollowing(false);
+          }
+        },
+      },
+    ]);
+  };
 
   const toggleFollow = async () => {
     if (!myId || !id) return;
@@ -114,10 +157,10 @@ export default function UserProfile() {
 
   const header = (
     <View style={styles.headerBox}>
-      <View style={styles.avatar}>
-        <Text style={styles.avatarText}>{(username[0] ?? '?').toUpperCase()}</Text>
-      </View>
+      <ProfileHero bannerUri={bannerUri} avatarUri={avatarUri} name={username} />
       <Text style={styles.username}>@{username}</Text>
+
+      {!!bio && <Text style={styles.bio}>{bio}</Text>}
 
       <View style={styles.statsRow}>
         <View style={styles.stats}>
@@ -134,14 +177,15 @@ export default function UserProfile() {
         </View>
       </View>
 
-      {!isMe && (
+      {/* 4. Кнопка підписки прихована, якщо користувача заблоковано */}
+      {!isMe && !isBlocked && (
         <Pressable
           onPress={toggleFollow}
           style={[styles.followButton, isFollowing && styles.followingButton]}
         >
           <Text style={isFollowing ? styles.followingText : styles.followText}>
             {isFollowing ? 'Ви підписані' : 'Підписатися'}
-        </Text>
+          </Text>
         </Pressable>
       )}
     </View>
@@ -154,7 +198,13 @@ export default function UserProfile() {
           <Ionicons name="chevron-back" size={28} color={colors.text} />
         </Pressable>
         <Text style={styles.topTitle}>{username ? `@${username}` : 'Профіль'}</Text>
-        <View style={{ width: 28 }} />
+        {!isMe && !loading && !notFound ? (
+          <Pressable onPress={toggleBlock} hitSlop={12}>
+            <Ionicons name={isBlocked ? 'lock-open-outline' : 'ban-outline'} size={24} color={colors.text} />
+          </Pressable>
+        ) : (
+          <View style={{ width: 24 }} />
+        )}
       </View>
 
       {loading ? (
@@ -166,21 +216,30 @@ export default function UserProfile() {
           <Text style={{ color: colors.textMuted }}>Користувача не знайдено</Text>
         </View>
       ) : (
+        /* 3. Прибрано дублікати data та ListEmptyComponent */
         <FlatList
-          data={videos}
+          data={isBlocked ? [] : videos}
           keyExtractor={(v) => v.id}
           numColumns={3}
           ListHeaderComponent={header}
-          ListEmptyComponent={<Text style={styles.empty}>Цей користувач ще не публікував відео.</Text>}
+          ListEmptyComponent={
+            <Text style={styles.empty}>
+              {isBlocked ? 'Ви заблокували цього користувача.' : 'Цей користувач ще не публікував відео.'}
+            </Text>
+          }
           columnWrapperStyle={{ gap: GRID_GAP }}
-          contentContainerStyle={{ gap: GRID_GAP, paddingHorizontal: GRID_PADDING, paddingBottom: insets.bottom + 20 }}
+          contentContainerStyle={{
+            gap: GRID_GAP,
+            paddingHorizontal: GRID_PADDING,
+            paddingBottom: insets.bottom + 20,
+          }}
           renderItem={({ item }) => (
-        <VideoTile
-          video={item}
-          width={tileWidth}
-          onPress={() => router.push(`/video/${item.id}`)}
-        />
-      )}
+            <VideoTile
+              video={item}
+              width={tileWidth}
+              onPress={() => router.push(`/video/${item.id}`)}
+            />
+          )}
         />
       )}
     </View>
@@ -199,17 +258,6 @@ const styles = StyleSheet.create({
   },
   topTitle: { color: colors.text, fontSize: 17, fontWeight: '700' },
   headerBox: { alignItems: 'center', paddingTop: 8, paddingBottom: 16, gap: 8 },
-  avatar: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
-    backgroundColor: colors.avatar,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 3,
-    borderColor: colors.accent,
-  },
-  avatarText: { color: colors.onAccent, fontSize: 38, fontWeight: '700' },
   username: { color: colors.text, fontSize: 20, fontWeight: '700', marginTop: 6 },
   statsRow: {
     flexDirection: 'row',
@@ -240,4 +288,11 @@ const styles = StyleSheet.create({
   followText: { color: colors.onAccent, fontSize: 15, fontWeight: '700' },
   followingText: { color: colors.text, fontSize: 15, fontWeight: '700' },
   empty: { color: colors.textMuted, textAlign: 'center', marginTop: 30, paddingHorizontal: 30 },
+  bio: {
+    color: colors.textSoft,
+    fontSize: 14,
+    textAlign: 'center',
+    lineHeight: 20,
+    paddingHorizontal: 24,
+  },
 });
